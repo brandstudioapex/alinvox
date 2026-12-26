@@ -1,5 +1,10 @@
-name: Build APK
-on: workflow_dispatch
+name: Build Release APK
+on:
+  workflow_dispatch:
+    inputs:
+      password:
+        description: "رمز کلید جدید"
+        required: true
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -18,8 +23,22 @@ jobs:
         with:
           gradle-version: "8.7"
       - working-directory: app-src
-        run: gradle assembleDebug --no-daemon
+        run: gradle assembleRelease --no-daemon
+      - name: Create keystore and sign APK
+        env:
+          PASS: ${{ github.event.inputs.password }}
+        run: |
+          BT=$ANDROID_HOME/build-tools/34.0.0
+          keytool -genkeypair -keystore release.keystore -alias alinvox -keyalg RSA -keysize 2048 -validity 10000 -storepass "$PASS" -keypass "$PASS" -dname "CN=ALINVOX Admin, OU=Engineering, O=ALINVOX, C=US"
+          UNSIGNED=$(ls app-src/app/build/outputs/apk/release/*-unsigned.apk | head -n1)
+          $BT/zipalign -f -v 4 "$UNSIGNED" aligned.apk
+          $BT/apksigner sign --ks release.keystore --ks-key-alias alinvox --ks-pass env:PASS --key-pass env:PASS --out alinvox-release.apk aligned.apk
+          $BT/apksigner verify --verbose alinvox-release.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: alinvox-apk
-          path: app-src/app/build/outputs/apk/debug/*.apk
+          name: alinvox-release-apk
+          path: alinvox-release.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: keystore-backup
+          path: release.keystore
