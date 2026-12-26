@@ -6,6 +6,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: unzip -q "alinvox-android-app"*.zip -d app-src
+      - run: printf 'android.useAndroidX=true\norg.gradle.jvmargs=-Xmx2g\n' > app-src/gradle.properties
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -17,8 +18,8 @@ jobs:
         with:
           gradle-version: "8.7"
       - working-directory: app-src
-        run: gradle assembleRelease --no-daemon
+        run: gradle assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with:
           name: alinvox-apk
-          path: app-src/app/build/outputs/apk/release/*.apk
+          path: app-src/app/build/outputs/apk/debug/*.apk
