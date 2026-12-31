@@ -1,29 +1,143 @@
 name: Build Release APK
+
 on:
   workflow_dispatch:
     inputs:
       password:
         description: "رمز کلید جدید"
         required: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - uses: actions/checkout@v4
-      - run: unzip -q "alinvox-android-app"*.zip -d app-src
+
+      - name: Extract Android project
+        run: unzip -q "alinvox-android-app"*.zip -d app-src
+
+      - name: Fix WebView microphone permissions
+        run: |
+          MAIN_ACTIVITY="$(find app-src -type f -name MainActivity.kt -print -quit)"
+          if [ -z "$MAIN_ACTIVITY" ]; then
+            echo "MainActivity.kt پیدا نشد"
+            exit 1
+          fi
+
+          python3 - "$MAIN_ACTIVITY" <<'PY'
+          import sys
+          from pathlib import Path
+
+          path = Path(sys.argv[1])
+          source = path.read_text(encoding="utf-8")
+
+          old_launcher = """private val permissionLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+                  pendingPermission?.let { answer(it) }
+                  pendingPermission = null
+              }"""
+
+          new_launcher = """private val permissionLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
+                  val request = pendingPermission
+                  pendingPermission = null
+
+                  if (request != null) {
+                      val allowed = request.resources.filter { resource ->
+                          val permission = permissionFor(resource)
+                          permission != null &&
+                              (results[permission] == true || hasPermission(permission))
+                      }
+
+                      if (allowed.isEmpty()) {
+                          request.deny()
+                      } else {
+                          request.grant(allowed.toTypedArray())
+                      }
+                  }
+              }"""
+
+          old_permission = """            override fun onPermissionRequest(request: PermissionRequest) {
+                          val missing = request.resources
+                              .mapNotNull { permissionFor(it) }
+                              .filterNot { hasPermission(it) }
+                              .distinct()
+                          if (missing.isEmpty()) {
+                              answer(request)
+                          } else {
+                              pendingPermission = request
+                              permissionLauncher.launch(missing.toTypedArray())
+                          }
+                      }"""
+
+          new_permission = """            override fun onPermissionRequest(request: PermissionRequest) {
+                          runOnUiThread {
+                              if (request.origin.scheme != "https" || request.origin.host != HOST) {
+                                  request.deny()
+                                  return@runOnUiThread
+                              }
+
+                              if (pendingPermission != null) {
+                                  request.deny()
+                                  return@runOnUiThread
+                              }
+
+                              val required = request.resources
+                                  .mapNotNull { permissionFor(it) }
+                                  .distinct()
+
+                              if (required.isEmpty()) {
+                                  request.deny()
+                                  return@runOnUiThread
+                              }
+
+                              val missing = required.filterNot { hasPermission(it) }
+
+                              if (missing.isEmpty()) {
+                                  answer(request)
+                              } else {
+                                  pendingPermission = request
+                                  permissionLauncher.launch(missing.toTypedArray())
+                              }
+                          }
+                      }
+
+                      override fun onPermissionRequestCanceled(request: PermissionRequest) {
+                          if (pendingPermission == request) {
+                              pendingPermission = null
+                          }
+                      }"""
+
+          if source.count(old_launcher) != 1:
+              raise SystemExit("بخش permissionLauncher پیدا نشد یا چند بار وجود دارد.")
+
+          if source.count(old_permission) != 1:
+              raise SystemExit("بخش onPermissionRequest پیدا نشد یا چند بار وجود دارد.")
+
+          source = source.replace(old_launcher, new_launcher, 1)
+          source = source.replace(old_permission, new_permission, 1)
+
+          path.write_text(source, encoding="utf-8")
+          print("Microphone permission handling updated successfully.")
+          PY
+
       - run: printf 'android.useAndroidX=true\norg.gradle.jvmargs=-Xmx2g\n' > app-src/gradle.properties
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
+
       - run: |
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null || true
           $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-34" "build-tools;34.0.0"
+
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.7"
+
       - working-directory: app-src
         run: gradle assembleRelease --no-daemon
+
       - name: Create keystore and sign APK
         env:
           PASS: ${{ github.event.inputs.password }}
@@ -35,10 +149,12 @@ jobs:
           $BT/zipalign -f -v 4 "$UNSIGNED" aligned.apk
           $BT/apksigner sign --ks release.keystore --ks-key-alias alinvox --ks-pass env:PASS --key-pass env:PASS --out alinvox-release.apk aligned.apk
           $BT/apksigner verify --verbose alinvox-release.apk
+
       - uses: actions/upload-artifact@v4
         with:
           name: alinvox-release-apk
           path: alinvox-release.apk
+
       - uses: actions/upload-artifact@v4
         with:
           name: keystore-backup
